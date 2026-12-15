@@ -1423,6 +1423,17 @@
             "on",
             "off"
           ]
+        },
+        {
+          "key": "ui.sound.agents.freehand",
+          "type": "enum",
+          "default": "\"default\"",
+          "description": "Sound override for detected Freehand agents.",
+          "values": [
+            "default",
+            "on",
+            "off"
+          ]
         }
       ]
     },

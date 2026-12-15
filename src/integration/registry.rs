@@ -515,6 +515,24 @@ pub(crate) fn experimental_letta_integration_status() -> Option<super::Experimen
     })
 }
 
+/// Freehand is an experimental CLI-only target for the same reason as Letta.
+pub(crate) fn experimental_freehand_integration_status(
+) -> Option<super::ExperimentalIntegrationStatus> {
+    let path = freehand_dir()
+        .ok()?
+        .join("hooks")
+        .join(super::FREEHAND_HOOK_INSTALL_NAME);
+    let (state, installed_version) =
+        integration_state_for_path(&path, super::FREEHAND_INTEGRATION_VERSION);
+    Some(super::ExperimentalIntegrationStatus {
+        label: "freehand",
+        path,
+        state,
+        installed_version,
+        expected_version: super::FREEHAND_INTEGRATION_VERSION,
+    })
+}
+
 pub(crate) fn parse_integration_version(content: &str) -> Option<u32> {
     content.lines().find_map(|line| {
         let marker_line = line

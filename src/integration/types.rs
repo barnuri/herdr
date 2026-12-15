@@ -141,6 +141,20 @@ pub(crate) struct QwenUninstallResult {
 }
 
 #[derive(Debug)]
+pub(crate) struct FreehandInstallPaths {
+    pub hook_path: PathBuf,
+    pub config_path: PathBuf,
+}
+
+#[derive(Debug)]
+pub(crate) struct FreehandUninstallResult {
+    pub hook_path: PathBuf,
+    pub config_path: PathBuf,
+    pub removed_hook_file: bool,
+    pub updated_config: bool,
+}
+
+#[derive(Debug)]
 pub(crate) struct LettaUninstallResult {
     pub hook_path: PathBuf,
     pub settings_path: PathBuf,

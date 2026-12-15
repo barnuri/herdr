@@ -65,10 +65,11 @@ pub enum Agent {
     Letta,
     Maki,
     Muse,
+    Freehand,
 }
 
 impl Agent {
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 25] = [
         Self::Pi,
         Self::Claude,
         Self::Codex,
@@ -93,9 +94,10 @@ impl Agent {
         Self::Letta,
         Self::Maki,
         Self::Muse,
+        Self::Freehand,
     ];
 
-    pub const SCREEN_MANIFEST_AGENTS: [Self; 22] = [
+    pub const SCREEN_MANIFEST_AGENTS: [Self; 23] = [
         Self::Pi,
         Self::Claude,
         Self::Codex,
@@ -118,6 +120,7 @@ impl Agent {
         Self::Letta,
         Self::Maki,
         Self::Muse,
+        Self::Freehand,
     ];
 }
 
@@ -147,6 +150,7 @@ pub fn agent_label(agent: Agent) -> &'static str {
         Agent::Letta => "letta",
         Agent::Maki => "maki",
         Agent::Muse => "muse",
+        Agent::Freehand => "freehand",
     }
 }
 
@@ -182,6 +186,7 @@ pub fn interactive_agent_executable(agent: Agent) -> &'static str {
         Agent::Letta => "letta",
         Agent::Maki => "maki",
         Agent::Muse => "muse",
+        Agent::Freehand => "freehand",
     }
 }
 
@@ -222,6 +227,7 @@ fn lookup_agent(name: &str) -> Option<Agent> {
         "letta" | "letta-code" | "letta code" => Some(Agent::Letta),
         "maki" => Some(Agent::Maki),
         "muse" | "muse-code" | "muse-cli" => Some(Agent::Muse),
+        "freehand" | "freehand-ai" => Some(Agent::Freehand),
         _ if is_muse_versioned_binary(name) => Some(Agent::Muse),
         _ => None,
     }
@@ -261,7 +267,7 @@ pub fn identify_agent_process_in_job(
     {
         let candidate = normalized_process_name(process);
         if let Some(agent) = identify_agent(&candidate) {
-            if agent != Agent::Letta || is_interactive_letta_process(process) {
+            if is_interactive_agent_process(agent, process) {
                 return Some((agent, candidate, process.pid));
             }
         }
@@ -274,7 +280,7 @@ pub fn identify_agent_process_in_job(
         let Some(agent) = identify_agent(&candidate) else {
             continue;
         };
-        if agent == Agent::Letta && !is_interactive_letta_process(process) {
+        if !is_interactive_agent_process(agent, process) {
             continue;
         }
         let score = process_priority(process, &candidate);
@@ -345,6 +351,7 @@ pub(crate) fn session_identity_only_integration(source: &str, agent_label: &str)
         ("herdr:hermes", "hermes")
             | ("herdr:qwen", "qwen")
             | ("herdr:letta", "letta")
+            | ("herdr:freehand", "freehand")
             | ("herdr:antigravity_cli", "agy")
     )
 }
@@ -800,6 +807,69 @@ fn letta_first_arg_after_backend_selection(args: &[String]) -> Option<&str> {
     None
 }
 
+fn is_interactive_agent_process(
+    agent: Agent,
+    process: &crate::platform::ForegroundProcess,
+) -> bool {
+    match agent {
+        Agent::Letta => is_interactive_letta_process(process),
+        Agent::Freehand => is_interactive_freehand_process(process),
+        _ => true,
+    }
+}
+
+fn process_argv(process: &crate::platform::ForegroundProcess) -> Vec<String> {
+    if let Some(argv) = process.argv.as_deref() {
+        return argv.to_vec();
+    }
+    process
+        .cmdline
+        .as_deref()
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(|arg| arg.trim_matches(|ch| matches!(ch, '\'' | '"')).to_string())
+        .collect()
+}
+
+/// Freehand runs as a Python console script, so the agent process is usually
+/// `python <...>/bin/freehand [args]`. Only the interactive UI is an agent
+/// pane: `-p`/`--print` runs and subcommands (`acp`, `web`, `sessions`, ...)
+/// are one-shot or server processes.
+fn is_interactive_freehand_process(process: &crate::platform::ForegroundProcess) -> bool {
+    let argv = process_argv(process);
+    if argv.is_empty() {
+        return true;
+    }
+    let is_freehand = |arg: &str| {
+        agent_name_from_path_token(arg).as_deref() == Some(agent_label(Agent::Freehand))
+    };
+    let cli_args = argv
+        .iter()
+        .position(|arg| is_freehand(arg))
+        .map_or(&argv[..], |index| &argv[index + 1..]);
+
+    let mut args = cli_args.iter();
+    while let Some(arg) = args.next() {
+        let option = arg.split_once('=').map_or(arg.as_str(), |(name, _)| name);
+        match option {
+            "-p" | "--print" | "--json" | "-h" | "--help" | "--version" => return false,
+            "--model" | "--effort" | "--provider" | "--api-base" | "--api-key-env"
+                if !arg.contains('=') =>
+            {
+                let _ = args.next();
+            }
+            _ if arg.starts_with('-') => {}
+            _ => return !FREEHAND_SUBCOMMANDS.contains(&arg.as_str()),
+        }
+    }
+    true
+}
+
+const FREEHAND_SUBCOMMANDS: &[&str] = &[
+    "login", "logout", "status", "models", "sessions", "trace", "skills", "mcp", "acp", "web",
+    "stats", "doctor", "gc", "update", "check",
+];
+
 fn is_interactive_letta_process(process: &crate::platform::ForegroundProcess) -> bool {
     let parsed_cmdline;
     let argv = if let Some(argv) = process.argv.as_deref() {
@@ -1005,6 +1075,8 @@ mod tests {
         assert_eq!(identify_agent("Qwen Code"), Some(Agent::Qwen));
         assert_eq!(identify_agent("letta"), Some(Agent::Letta));
         assert_eq!(identify_agent("Letta Code"), Some(Agent::Letta));
+        assert_eq!(identify_agent("freehand"), Some(Agent::Freehand));
+        assert_eq!(identify_agent("freehand-ai"), Some(Agent::Freehand));
         assert_eq!(identify_agent("maki"), Some(Agent::Maki));
         assert_eq!(identify_agent("muse"), Some(Agent::Muse));
         assert_eq!(identify_agent("muse-code"), Some(Agent::Muse));
@@ -1092,6 +1164,7 @@ mod tests {
             (Agent::Letta, "letta"),
             (Agent::Maki, "maki"),
             (Agent::Muse, "muse"),
+            (Agent::Freehand, "freehand"),
         ];
         assert_eq!(expected.len(), Agent::ALL.len());
         for (agent, executable) in expected {
@@ -1122,6 +1195,7 @@ mod tests {
             ("herdr:hermes", "hermes", Agent::Hermes),
             ("herdr:qwen", "qwen", Agent::Qwen),
             ("herdr:letta", "letta", Agent::Letta),
+            ("herdr:freehand", "freehand", Agent::Freehand),
             ("herdr:antigravity_cli", "agy", Agent::Antigravity),
         ] {
             assert!(!full_lifecycle_hook_authority(source, label));
@@ -1267,6 +1341,63 @@ mod tests {
             assert_eq!(identify_agent_in_job(&job), None);
         }
         assert_eq!(identify_agent("MainThread"), None);
+    }
+
+    #[test]
+    fn identify_agent_in_job_detects_interactive_freehand_console_script() {
+        for argv in [
+            vec!["freehand"],
+            vec![
+                "/home/user/.local/share/uv/tools/freehand-ai/bin/python",
+                "/home/user/.local/bin/freehand",
+            ],
+            vec![
+                "/home/user/.local/share/uv/tools/freehand-ai/bin/python3.12",
+                "/home/user/.local/bin/freehand",
+                "--resume",
+                "20261215-142351-955ea2",
+            ],
+            vec![
+                "python3",
+                "/usr/local/bin/freehand",
+                "-c",
+                "--model",
+                "sessions",
+            ],
+            vec!["freehand", "fix the failing test"],
+        ] {
+            let job = crate::platform::ForegroundJob {
+                process_group_id: 41,
+                processes: vec![foreground_process(41, "python3.12", &argv)],
+            };
+            assert_eq!(
+                identify_agent_in_job(&job),
+                Some((Agent::Freehand, "freehand".to_string())),
+                "argv: {argv:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn identify_agent_in_job_ignores_noninteractive_freehand_processes() {
+        for args in [
+            &["-p", "task"][..],
+            &["--print=task"],
+            &["-c", "--json", "-p", "next"],
+            &["acp"],
+            &["web"],
+            &["sessions", "list"],
+            &["--model", "m", "doctor"],
+            &["--help"],
+        ] {
+            let mut argv = vec!["python3", "/home/user/.local/bin/freehand"];
+            argv.extend_from_slice(args);
+            let job = crate::platform::ForegroundJob {
+                process_group_id: 41,
+                processes: vec![foreground_process(41, "python3", &argv)],
+            };
+            assert_eq!(identify_agent_in_job(&job), None, "argv: {argv:?}");
+        }
     }
 
     #[test]

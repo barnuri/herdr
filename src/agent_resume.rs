@@ -288,6 +288,13 @@ pub fn plan(source: &str, agent: &str, session_ref: &AgentSessionRef) -> Option<
         ("herdr:grok", "grok", AgentSessionRefKind::Id) => {
             vec!["grok".into(), "--resume".into(), session_ref.value.clone()]
         }
+        ("herdr:freehand", "freehand", AgentSessionRefKind::Id) => {
+            vec![
+                "freehand".into(),
+                "--resume".into(),
+                session_ref.value.clone(),
+            ]
+        }
         ("herdr:letta", "letta", AgentSessionRefKind::Id) => {
             if let Some(agent_id) = session_ref.value.strip_prefix("default:") {
                 if agent_id.is_empty() {
@@ -346,6 +353,7 @@ pub(crate) fn is_official_agent_source(source: &str, agent: &str) -> bool {
             | ("herdr:antigravity_cli", "agy")
             | ("herdr:grok", "grok")
             | ("herdr:letta", "letta")
+            | ("herdr:freehand", "freehand")
     )
 }
 
@@ -658,6 +666,16 @@ mod tests {
             &AgentSessionRef::id("default:").unwrap()
         )
         .is_none());
+        assert_eq!(
+            plan(
+                "herdr:freehand",
+                "freehand",
+                &AgentSessionRef::id("20261215-142351-955ea2").unwrap()
+            )
+            .unwrap()
+            .argv,
+            vec!["freehand", "--resume", "20261215-142351-955ea2"]
+        );
     }
 
     #[test]

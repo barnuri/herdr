@@ -1,0 +1,45 @@
+id = "freehand"
+version = "2026.12.15.1"
+min_engine_version = 1
+updated_at = "2026-12-15T00:00:00Z"
+
+# Freehand (v0.1.5) draws its input box between two rules and a one-line hint
+# bar below it. The hint bar reads "? for shortcuts" when the agent waits for
+# input and "enter queues a message" while a turn runs. Pickers (questions,
+# /model, folder trust) and typed questions replace the input box and end in
+# "esc cancel". Freehand sets no OSC title or OSC 9;4 progress.
+
+[[rules]]
+id = "picker"
+state = "blocked"
+priority = 980
+region = "bottom_non_empty_lines(2)"
+visible_blocker = true
+contains = ["↑↓ move · enter select · esc cancel"]
+
+[[rules]]
+id = "typed_question"
+state = "blocked"
+priority = 970
+region = "bottom_non_empty_lines(1)"
+visible_blocker = true
+any = [
+  { line_regex = ['^\s*(?:\d+ characters · )?enter done · esc cancel\s*$'] },
+  { line_regex = ['^\s*(?:\d+ characters · )?enter save · esc cancel\s*$'] },
+]
+
+[[rules]]
+id = "hint_bar_working"
+state = "working"
+priority = 900
+region = "bottom_non_empty_lines(1)"
+visible_working = true
+line_regex = ['\s{3}enter queues a message\s*$']
+
+[[rules]]
+id = "hint_bar_idle"
+state = "idle"
+priority = 850
+region = "bottom_non_empty_lines(1)"
+visible_idle = true
+line_regex = ['\s{3}\? for shortcuts\s*$']

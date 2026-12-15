@@ -145,6 +145,7 @@ fn clear_integration_path_env() {
     std::env::remove_var(ANTIGRAVITY_CLI_CONFIG_DIR_ENV_VAR);
     std::env::remove_var(GROK_CONFIG_DIR_ENV_VAR);
     std::env::remove_var(GROK_HOME_ENV_VAR);
+    std::env::remove_var(FREEHAND_HOME_ENV_VAR);
 }
 
 fn kimi_hook_command(hook_path: &Path, action: &str) -> String {
@@ -1210,6 +1211,10 @@ fn windows_hooks_decode_stdin_as_utf8() {
         (
             "letta",
             include_str!("assets/letta/herdr-agent-session.ps1"),
+        ),
+        (
+            "freehand",
+            include_str!("assets/freehand/herdr-agent-session.ps1"),
         ),
         (
             "mastracode",
@@ -3635,6 +3640,11 @@ fn bundled_integration_asset_versions_match_expected_versions() {
             MASTRACODE_INTEGRATION_VERSION,
         ),
         ("grok", GROK_HOOK_ASSET, GROK_INTEGRATION_VERSION),
+        (
+            "freehand",
+            FREEHAND_HOOK_ASSET,
+            FREEHAND_INTEGRATION_VERSION,
+        ),
     ] {
         assert_eq!(
             parse_integration_version(asset),
@@ -4188,6 +4198,142 @@ fn letta_session_hook_is_silent_and_encodes_default_conversation() {
     } else {
         std::env::remove_var("HOME");
     }
+    let _ = fs::remove_dir_all(base);
+}
+
+#[test]
+fn install_freehand_adds_session_hook_and_keeps_user_hooks() {
+    let _lock = integration_env_lock();
+    let base = unique_base();
+    let freehand_home = base.join(".freehand");
+    fs::create_dir_all(&freehand_home).unwrap();
+    fs::write(
+        freehand_home.join("config.json"),
+        r#"{"model":"m","hooks":{"pre_bash":[{"command":"guard.sh","timeout_s":10}],"on_session_start":["notify.sh"]}}"#,
+    )
+    .unwrap();
+    std::env::set_var(FREEHAND_HOME_ENV_VAR, &freehand_home);
+
+    let installed = install_freehand().unwrap();
+    install_freehand().unwrap();
+
+    assert_eq!(
+        installed.hook_path,
+        freehand_home.join("hooks").join(FREEHAND_HOOK_INSTALL_NAME)
+    );
+    assert_eq!(installed.config_path, freehand_home.join("config.json"));
+    assert_eq!(
+        parse_integration_version(&fs::read_to_string(&installed.hook_path).unwrap()),
+        Some(FREEHAND_INTEGRATION_VERSION)
+    );
+    let config: Value =
+        serde_json::from_str(&fs::read_to_string(&installed.config_path).unwrap()).unwrap();
+    assert_eq!(config["model"], "m");
+    assert_eq!(
+        config["hooks"]["pre_bash"],
+        json!([{"command": "guard.sh", "timeout_s": 10}])
+    );
+    let command = hook_command(&installed.hook_path, Some("session"));
+    assert_eq!(
+        config["hooks"]["on_session_start"],
+        json!(["notify.sh", {"command": command}])
+    );
+    let status = experimental_freehand_integration_status().unwrap();
+    assert_eq!(status.state, IntegrationStatusKind::Current);
+
+    let removed = uninstall_freehand().unwrap();
+    assert!(removed.removed_hook_file);
+    assert!(removed.updated_config);
+    let config: Value =
+        serde_json::from_str(&fs::read_to_string(&installed.config_path).unwrap()).unwrap();
+    assert_eq!(config["hooks"]["on_session_start"], json!(["notify.sh"]));
+    assert_eq!(
+        config["hooks"]["pre_bash"],
+        json!([{"command": "guard.sh", "timeout_s": 10}])
+    );
+    assert!(!installed.hook_path.exists());
+
+    std::env::remove_var(FREEHAND_HOME_ENV_VAR);
+    let _ = fs::remove_dir_all(base);
+}
+
+#[test]
+fn install_freehand_errors_when_config_dir_missing() {
+    let _lock = integration_env_lock();
+    let base = unique_base();
+    std::env::set_var(FREEHAND_HOME_ENV_VAR, base.join(".freehand"));
+
+    let err = install_freehand().unwrap_err().to_string();
+    assert!(err.contains("freehand config directory not found"), "{err}");
+
+    std::env::remove_var(FREEHAND_HOME_ENV_VAR);
+    let _ = fs::remove_dir_all(base);
+}
+
+#[cfg(unix)]
+#[test]
+fn freehand_session_hook_reports_session_silently() {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::{Command, Stdio};
+
+    let _lock = integration_env_lock();
+    let base = unique_base();
+    let freehand_home = base.join(".freehand");
+    fs::create_dir_all(&freehand_home).unwrap();
+    std::env::set_var(FREEHAND_HOME_ENV_VAR, &freehand_home);
+    let installed = install_freehand().unwrap();
+
+    let capture = base.join("args.txt");
+    let fake_herdr = base.join("herdr");
+    fs::write(
+        &fake_herdr,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" > '{}'\n",
+            capture.display()
+        ),
+    )
+    .unwrap();
+    let mut permissions = fs::metadata(&fake_herdr).unwrap().permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&fake_herdr, permissions).unwrap();
+
+    let mut child = Command::new("sh")
+        .arg(&installed.hook_path)
+        .arg("session")
+        .env("HERDR_ENV", "1")
+        .env("HERDR_PANE_ID", "w1:p2")
+        .env("HERDR_SOCKET_PATH", "/tmp/herdr.sock")
+        .env("HERDR_BIN_PATH", &fake_herdr)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(
+            br#"{"event":"on_session_start","session":"20261215-142351-955ea2","cwd":"/tmp"}"#,
+        )
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(output.stderr.is_empty());
+    let args = fs::read_to_string(capture).unwrap();
+    assert!(args.contains("report-agent-session w1:p2"), "{args}");
+    assert!(
+        args.contains("--source herdr:freehand --agent freehand"),
+        "{args}"
+    );
+    assert!(
+        args.contains("--agent-session-id 20261215-142351-955ea2"),
+        "{args}"
+    );
+
+    std::env::remove_var(FREEHAND_HOME_ENV_VAR);
     let _ = fs::remove_dir_all(base);
 }
 
