@@ -252,6 +252,8 @@ pub enum ShellModeConfig {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct TerminalConfig {
+    /// Mirror local Herdr App terminals in the default TUI session.
+    pub hc_sync: bool,
     /// Executable used for new interactive panes. Empty means SHELL, then /bin/sh.
     pub default_shell: String,
     /// Startup mode for new interactive pane shells.
@@ -1391,6 +1393,12 @@ manifest_check = false
 
     #[test]
     fn terminal_default_shell_defaults_empty_and_parses() {
+        assert!(!TerminalConfig::default().hc_sync);
+        assert!(
+            toml::from_str::<TerminalConfig>("hc_sync = true")
+                .unwrap()
+                .hc_sync
+        );
         let default_config = Config::default();
         assert!(default_config.terminal.default_shell.is_empty());
         assert_eq!(default_config.terminal.shell_mode, ShellModeConfig::Auto);

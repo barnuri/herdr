@@ -24,6 +24,7 @@ mod api;
 mod completion;
 mod integration;
 mod machine;
+mod new_hc;
 pub(crate) mod notification;
 pub(crate) mod pane;
 pub(crate) mod plugin;
@@ -428,6 +429,7 @@ fn run_terminal_command(args: &[String]) -> std::io::Result<i32> {
     match subcommand {
         "attach" => terminal_attach(&args[1..]),
         "attach-hc" => terminal_attach_hc(&args[1..]),
+        "new-hc" => new_hc::run(&args[1..]),
         "session" => terminal_session(&args[1..]),
         "title" => terminal_title(&args[1..]),
         "help" | "--help" | "-h" => {
@@ -1008,6 +1010,7 @@ fn print_terminal_help() {
     eprintln!("herdr terminal commands:");
     eprintln!("  herdr terminal attach <terminal_id> [--takeover]");
     eprintln!("  herdr terminal attach-hc <terminal_id>");
+    eprintln!("  herdr terminal new-hc");
     eprintln!("  herdr terminal session control <target> [--takeover] [--cols N] [--rows N]");
     eprintln!("  herdr terminal session observe <target> [--cols N] [--rows N]");
     eprintln!("  herdr terminal title set <title>");

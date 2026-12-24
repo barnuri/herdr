@@ -41,7 +41,7 @@ fn validate(id: &str) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn target(argv: &[String]) -> io::Result<Option<&str>> {
+pub(crate) fn target(argv: &[String]) -> io::Result<Option<&str>> {
     if argv.first().is_none_or(|arg| arg != ATTACH) {
         return Ok(None);
     }
@@ -145,7 +145,7 @@ pub(super) struct Connection {
 
 impl Connection {
     pub(super) fn connect(target: String, rows: u16, cols: u16) -> io::Result<Self> {
-        let child = Command::new("hc")
+        let child = Command::new(crate::hc_sync::hc_binary())
             .arg("connect")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

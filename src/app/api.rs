@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 mod agent_view;
 mod agents;
 mod env;
+pub(crate) mod hc_sync;
 mod integrations;
 mod layouts;
 mod panes;

@@ -166,6 +166,7 @@ pub struct App {
     pub(crate) full_redraw_pending: bool,
     pub(crate) overlay_panes: HashMap<crate::layout::PaneId, OverlayPaneState>,
     pub(crate) config_reloaded_from_disk: bool,
+    pub(crate) hc_sync_enabled: bool,
     client_shell_keybindings_profile: Option<String>,
     endpoint_commands: custom_commands::EndpointCommandRegistry,
     // Drop after terminal runtimes have shut down their processes. Command
@@ -697,6 +698,7 @@ impl App {
             full_redraw_pending: false,
             overlay_panes: HashMap::new(),
             config_reloaded_from_disk: false,
+            hc_sync_enabled: config.terminal.hc_sync && crate::session::active_name().is_none(),
             client_shell_keybindings_profile,
             endpoint_commands,
         };
@@ -1020,6 +1022,8 @@ impl App {
 
         if !invalid_section("terminal") {
             self.state.default_shell = config.terminal.default_shell.clone();
+            self.hc_sync_enabled =
+                config.terminal.hc_sync && crate::session::active_name().is_none();
             self.state.shell_mode = config.terminal.shell_mode;
             self.state.new_terminal_cwd = config.terminal.new_cwd.clone();
         }

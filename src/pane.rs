@@ -1909,7 +1909,7 @@ fn truncate_handoff_history(history: String, max_bytes: usize) -> String {
     history[start..].to_owned()
 }
 
-fn pane_shell(configured_shell: &str) -> String {
+pub(crate) fn pane_shell(configured_shell: &str) -> String {
     pane_shell_from(configured_shell, std::env::var("SHELL").ok())
 }
 
@@ -2317,6 +2317,11 @@ fn publish_reported_cwd(
 }
 
 impl PaneRuntime {
+    #[cfg(unix)]
+    pub(crate) fn is_hc_viewer(&self) -> bool {
+        matches!(self.io, PaneRuntimeIo::Hc(_))
+    }
+
     pub fn shutdown(mut self) {
         if let Some(handle) = self.detect_handle.take() {
             handle.abort();

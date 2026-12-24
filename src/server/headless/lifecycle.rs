@@ -61,6 +61,10 @@ impl HeadlessServer {
         let mut paused_terminal_ids = Vec::new();
         for terminal_id in pane_by_terminal.keys() {
             if let Some(runtime) = self.app.terminal_runtimes.get(terminal_id) {
+                // Core owns the PTY. The replacement reconnects by address from the snapshot.
+                if runtime.is_hc_viewer() {
+                    continue;
+                }
                 if let Err(err) = runtime.pause_handoff_reader(Duration::from_secs(2)) {
                     self.rollback_handoff_before_commit(&socket_path, &paused_terminal_ids);
                     return Err(err);
@@ -79,6 +83,9 @@ impl HeadlessServer {
 
         let mut handoff_entries = Vec::new();
         for (terminal_id, runtime) in self.app.terminal_runtimes.iter() {
+            if runtime.is_hc_viewer() {
+                continue;
+            }
             let Some(pane_id) = pane_by_terminal.get(terminal_id).copied() else {
                 continue;
             };
@@ -212,7 +219,7 @@ impl HeadlessServer {
         }
 
         for (terminal_id, runtime) in self.app.terminal_runtimes.drain_for_handoff() {
-            if !pane_by_terminal.contains_key(&terminal_id) {
+            if runtime.is_hc_viewer() || !pane_by_terminal.contains_key(&terminal_id) {
                 continue;
             }
             debug!(terminal = %terminal_id, "preserving pane runtime for handoff");

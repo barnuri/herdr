@@ -132,6 +132,7 @@ fn non_empty_body(value: &str) -> Option<String> {
 
 /// Events that the headless server event loop can process.
 enum LoopEvent {
+    HcSnapshot(io::Result<crate::hc_sync::Snapshot>),
     Timer,
     Internal(AppEvent),
     Api(Box<api::ApiRequestMessage>),
@@ -431,6 +432,10 @@ impl HeadlessServer {
         let mut needs_full_render = true;
         let mut needs_graphics_render = false;
 
+        let mut hc_sync = Box::pin(crate::hc_sync::collect());
+        let mut next_hc_sync = tokio::time::Instant::now();
+        let mut hc_failed = false;
+
         loop {
             crate::render_prof::event("loop.tick");
             crate::render_prof::flush_if_due();
@@ -624,7 +629,12 @@ impl HeadlessServer {
                     Some(deadline.map_or(pending, |current| current.min(pending)))
                 });
             let event = {
+                let sync_enabled = self.app.hc_sync_enabled && !self.handoff_in_progress;
                 tokio::select! {
+                    snapshot = async {
+                        tokio::time::sleep_until(next_hc_sync).await;
+                        hc_sync.as_mut().await
+                    }, if sync_enabled => LoopEvent::HcSnapshot(snapshot),
                     maybe_api = self.app.api_rx.recv() => match maybe_api {
                         Some(msg) => LoopEvent::Api(Box::new(msg)),
                         None => LoopEvent::Timer,
@@ -666,6 +676,24 @@ impl HeadlessServer {
 
             match event {
                 LoopEvent::Timer => {}
+                LoopEvent::HcSnapshot(result) => {
+                    next_hc_sync = tokio::time::Instant::now() + Duration::from_secs(3);
+                    hc_sync = Box::pin(crate::hc_sync::collect());
+                    match result {
+                        Ok(snapshot) => {
+                            hc_failed = false;
+                            self.app.reconcile_hc(snapshot);
+                            needs_render = true;
+                            needs_full_render = true;
+                        }
+                        Err(err) => {
+                            if !hc_failed {
+                                tracing::warn!(%err, "hc sync unavailable; keeping existing panes");
+                            }
+                            hc_failed = true;
+                        }
+                    }
+                }
                 LoopEvent::Internal(ev) => {
                     if self.handle_internal_event_with_forwarding(ev) {
                         needs_render = true;

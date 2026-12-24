@@ -520,6 +520,46 @@ fn restore_tab(
 
         let cwd = saved_cwd;
         let has_import = old_id.is_some_and(|old_id| imported_panes.contains_key(old_id));
+        let hc_argv = saved_pane
+            .and_then(|pane| pane.launch_argv.as_deref())
+            .filter(|argv| !has_import && matches!(crate::pane::hc::target(argv), Ok(Some(_))));
+        if let Some(argv) = hc_argv {
+            let runtime = TerminalRuntime::spawn_argv_command(
+                *id,
+                rows,
+                cols,
+                cwd.clone(),
+                argv,
+                &PaneLaunchEnv::default(),
+                crate::pane::AgentDetection::Disabled,
+                runtime_context.scrollback_limit_bytes,
+                crate::terminal_theme::TerminalTheme::default(),
+                None,
+                runtime_context.events.clone(),
+                runtime_context.render_notify.clone(),
+                runtime_context.render_dirty.clone(),
+            );
+            let terminal = match runtime {
+                Ok(runtime) => {
+                    let terminal_id = TerminalId::alloc();
+                    terminal_runtimes.insert(terminal_id.clone(), runtime);
+                    let mut terminal =
+                        TerminalState::new(terminal_id, cwd).with_launch_argv(argv.to_vec());
+                    if let Some(label) = saved_pane.and_then(|pane| pane.label.clone()) {
+                        terminal.set_manual_label(label);
+                    }
+                    terminal
+                }
+                Err(err) => unavailable_restored_terminal(
+                    saved_pane,
+                    cwd,
+                    format!("Cannot reconnect hc terminal: {err}"),
+                ),
+            };
+            panes.insert(*id, PaneState::new(terminal.id.clone()));
+            terminals.push(terminal);
+            continue;
+        }
         if !has_import && !cwd.is_dir() {
             let terminal = unavailable_restored_terminal(
                 saved_pane,

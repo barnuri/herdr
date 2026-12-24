@@ -223,6 +223,7 @@ fn pane_command() -> Command {
 fn terminal_command() -> Command {
     Command::new("terminal")
         .about("Attach to or observe raw terminal streams")
+        .subcommand(Command::new("new-hc").about("Start a synced shell in a new Herdr App tab"))
         .subcommand(
             Command::new("attach-hc")
                 .about("Open an existing hc terminal in a new tab. Closing the tab detaches.")

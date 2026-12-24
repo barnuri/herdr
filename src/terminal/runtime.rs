@@ -17,6 +17,11 @@ use crate::layout::PaneId;
 pub struct TerminalRuntime(crate::pane::PaneRuntime);
 
 impl TerminalRuntime {
+    #[cfg(unix)]
+    pub(crate) fn is_hc_viewer(&self) -> bool {
+        self.0.is_hc_viewer()
+    }
+
     pub fn shutdown(self) {
         self.0.shutdown();
     }
