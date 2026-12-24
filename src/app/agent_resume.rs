@@ -16,6 +16,9 @@ struct PendingAgentResumeCandidate {
 
 impl App {
     pub(crate) fn has_pending_agent_resumes(&self) -> bool {
+        if self.hc_sync_enabled {
+            return false;
+        }
         self.state
             .terminals
             .values()
@@ -98,7 +101,7 @@ impl App {
 
     fn pending_agent_resume_candidates(&self) -> Vec<PendingAgentResumeCandidate> {
         let terminal_area = self.state.view.terminal_area;
-        if terminal_area.width == 0 || terminal_area.height == 0 {
+        if self.hc_sync_enabled || terminal_area.width == 0 || terminal_area.height == 0 {
             return Vec::new();
         };
 
@@ -183,7 +186,7 @@ impl App {
         cols: u16,
         allow_empty_theme: bool,
     ) -> bool {
-        if self.terminal_runtimes.get(terminal_id).is_some() {
+        if self.hc_sync_enabled || self.terminal_runtimes.get(terminal_id).is_some() {
             return false;
         }
         let Some((pane_id, cwd, plan)) = self.state.workspaces.iter().find_map(|ws| {
@@ -384,7 +387,6 @@ fn shell_quote(value: &str) -> String {
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     fn test_app() -> App {
         let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
         App::new(
@@ -394,6 +396,32 @@ mod tests {
             api_rx,
             crate::api::EventHub::default(),
         )
+    }
+
+    #[tokio::test]
+    async fn hc_backend_skips_scheduled_and_direct_agent_resume() {
+        let mut app = test_app();
+        app.hc_sync_enabled = true;
+        let workspace = crate::workspace::Workspace::test_new("restore");
+        let pane = workspace.tabs[0].root_pane;
+        let id = workspace.terminal_id(pane).unwrap().clone();
+        app.state.workspaces = vec![workspace];
+        app.state.active = Some(0);
+        app.state.view.terminal_area = Rect::new(0, 0, 100, 30);
+        app.state.ensure_test_terminals();
+        let terminal = app.state.terminals.get_mut(&id).unwrap();
+        terminal.pending_agent_resume_plan = Some(crate::agent_resume::AgentResumePlan {
+            agent: "codex".into(),
+            argv: vec!["codex".into()],
+            dedupe_key: "resume-test".into(),
+        });
+        let now = Instant::now();
+        app.sync_pending_agent_resume_deadline(now);
+        assert!(app.pending_agent_resume_deadline.is_none());
+        assert!(!app.start_pending_agent_resumes(now, true));
+        assert!(!app.start_pending_agent_resume_for_terminal(&id, 24, 80, true));
+        assert!(app.terminal_runtimes.get(&id).is_none());
+        assert!(app.state.terminals[&id].pending_agent_resume_plan.is_some());
     }
 
     #[tokio::test]

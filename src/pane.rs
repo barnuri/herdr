@@ -158,6 +158,22 @@ enum PaneLaunchIdentity {
 }
 
 impl PaneLaunchEnv {
+    pub(crate) fn hc_identity(&self) -> std::io::Result<(&str, &str, &str)> {
+        if !self.extra.is_empty() {
+            return Err(std::io::Error::other(
+                "hc does not support custom launch environment variables",
+            ));
+        }
+        match &self.identity {
+            PaneLaunchIdentity::Managed {
+                workspace_id,
+                tab_id,
+                pane_id,
+            } => Ok((workspace_id, tab_id, pane_id)),
+            _ => Err(std::io::Error::other("hc requires a managed pane")),
+        }
+    }
+
     pub(crate) fn from_extra(extra: Vec<(String, String)>) -> Self {
         Self {
             extra,
@@ -2071,13 +2087,32 @@ fn default_pane_shell() -> String {
 
 #[derive(Clone, Copy)]
 pub(crate) struct PaneShellConfig<'a> {
+    pub(crate) hc: bool,
     pub(crate) default_shell: &'a str,
     pub(crate) mode: crate::config::ShellModeConfig,
 }
 
 impl<'a> PaneShellConfig<'a> {
+    pub(crate) fn with_hc(mut self, enabled: bool) -> Self {
+        self.hc = enabled;
+        self
+    }
+
+    pub(crate) fn hc_command(
+        &self,
+        env: &PaneLaunchEnv,
+        cwd: &std::path::Path,
+    ) -> std::io::Result<Option<Vec<String>>> {
+        if !self.hc {
+            return Ok(None);
+        }
+        crate::app::App::start_hc_shell(env.hc_identity()?, cwd, &pane_shell(self.default_shell))
+            .map(Some)
+    }
+
     pub(crate) fn new(default_shell: &'a str, mode: crate::config::ShellModeConfig) -> Self {
         Self {
+            hc: false,
             default_shell,
             mode,
         }

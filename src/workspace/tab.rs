@@ -135,6 +135,12 @@ impl Tab {
         argv: Option<&[String]>,
     ) -> std::io::Result<(Self, TerminalState, TerminalRuntime)> {
         let (layout, root_id) = TileLayout::new();
+        let hc_argv = if argv.is_none() {
+            shell_config.hc_command(launch_env, &initial_cwd)?
+        } else {
+            None
+        };
+        let argv = argv.or(hc_argv.as_deref());
         let runtime = if let Some(argv) = argv {
             TerminalRuntime::spawn_argv_command(
                 root_id,
@@ -337,6 +343,20 @@ impl Tab {
         };
         let actual_cwd =
             cwd.unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| "/".into()));
+        let hc_argv = if command.is_none() {
+            shell_config
+                .hc_command(launch_env, &actual_cwd)
+                .inspect_err(|_| {
+                    self.layout.close_pane(new_id);
+                })?
+        } else {
+            None
+        };
+        let command = command.or_else(|| {
+            hc_argv
+                .as_deref()
+                .map(|argv| SplitCommand::Argv { argv, launch_env })
+        });
         let launch_argv = if let Some(SplitCommand::Argv { argv, .. }) = &command {
             Some((*argv).to_vec())
         } else {

@@ -76,7 +76,8 @@ impl App {
         let Some(ws) = self.state.workspaces.get_mut(ws_idx) else {
             return encode_error(id, "pane_not_found", "pane not found");
         };
-        let shell_config = crate::pane::PaneShellConfig::new(&default_shell, self.state.shell_mode);
+        let shell_config = crate::pane::PaneShellConfig::new(&default_shell, self.state.shell_mode)
+            .with_hc(self.hc_sync_enabled);
         let split_result = match params.ratio {
             Some(ratio) => ws.split_pane_with_ratio(
                 target_pane_id,

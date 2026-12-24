@@ -65,7 +65,7 @@ impl App {
         } else {
             return encode_error(id, "workspace_not_found", "no active workspace");
         };
-        if let Err(message) = validate_layout_tree(&params.root) {
+        if let Err(message) = validate_layout_tree(&params.root, self.hc_sync_enabled) {
             return encode_error(id, "invalid_layout", message);
         }
 
@@ -104,7 +104,7 @@ impl App {
             Ok(env) => env,
             Err((code, message)) => return encode_error(id, &code, message),
         };
-        let command = match layout_command(root_leaf) {
+        let command = match layout_command(root_leaf, self.hc_sync_enabled) {
             Ok(command) => command,
             Err(message) => return encode_error(id, "invalid_layout", message),
         };
@@ -132,7 +132,8 @@ impl App {
                     scrollback_limit_bytes,
                     host_terminal_theme,
                     host_terminal_appearance,
-                    crate::pane::PaneShellConfig::new(&default_shell, self.state.shell_mode),
+                    crate::pane::PaneShellConfig::new(&default_shell, self.state.shell_mode)
+                        .with_hc(self.hc_sync_enabled),
                     extra_env,
                 )
             }
@@ -423,7 +424,7 @@ impl App {
             .or_else(|| self.launch_cwd_for_pane_in_workspace(ws_idx, target_pane_id));
         let extra_env = super::env::normalize_launch_env(pane.env.clone())
             .map_err(|(_, message)| message.to_string())?;
-        let command = layout_command(pane)?;
+        let command = layout_command(pane, self.hc_sync_enabled)?;
         let result = {
             let Some(ws) = self.state.workspaces.get_mut(ws_idx) else {
                 return Err("workspace not found".into());
@@ -454,7 +455,8 @@ impl App {
                     scrollback_limit_bytes,
                     host_terminal_theme,
                     host_terminal_appearance,
-                    crate::pane::PaneShellConfig::new(&default_shell, self.state.shell_mode),
+                    crate::pane::PaneShellConfig::new(&default_shell, self.state.shell_mode)
+                        .with_hc(self.hc_sync_enabled),
                     extra_env,
                     false,
                 )
@@ -574,20 +576,28 @@ fn first_layout_leaf(node: &LayoutNode) -> &LayoutPane {
     }
 }
 
-fn layout_command(pane: &LayoutPane) -> Result<Option<Vec<String>>, String> {
+fn layout_command(pane: &LayoutPane, hc: bool) -> Result<Option<Vec<String>>, String> {
     match pane.command.as_ref() {
         Some(command) if command.is_empty() => Err("pane command must not be empty".into()),
-        Some(command) => Ok(Some(command.clone())),
+        Some(command) => {
+            let viewer = crate::pane::hc::target(command)
+                .map_err(|err| err.to_string())?
+                .is_some();
+            if viewer != hc {
+                return Err("Layout command does not match terminal.backend".into());
+            }
+            Ok(Some(command.clone()))
+        }
         None => Ok(None),
     }
 }
 
-fn validate_layout_tree(root: &LayoutNode) -> Result<(), String> {
+fn validate_layout_tree(root: &LayoutNode, hc: bool) -> Result<(), String> {
     let mut stats = LayoutTreeStats {
         panes: 0,
         max_depth: 0,
     };
-    validate_layout_node(root, 1, &mut stats)?;
+    validate_layout_node(root, 1, &mut stats, hc)?;
     if stats.panes > MAX_LAYOUT_PANES {
         return Err(format!(
             "layout has {} panes; maximum is {}",
@@ -612,6 +622,7 @@ fn validate_layout_node(
     node: &LayoutNode,
     depth: usize,
     stats: &mut LayoutTreeStats,
+    hc: bool,
 ) -> Result<(), String> {
     stats.max_depth = stats.max_depth.max(depth);
     if depth > MAX_LAYOUT_DEPTH {
@@ -626,7 +637,7 @@ fn validate_layout_node(
             if stats.panes > MAX_LAYOUT_PANES {
                 return Err(format!("layout has more than {} panes", MAX_LAYOUT_PANES));
             }
-            layout_command(pane)?;
+            layout_command(pane, hc)?;
             super::env::normalize_launch_env(pane.env.clone())
                 .map_err(|(_, message)| message.to_string())?;
             Ok(())
@@ -640,8 +651,8 @@ fn validate_layout_node(
             if !ratio.is_finite() {
                 return Err("split ratio must be finite".into());
             }
-            validate_layout_node(first, depth + 1, stats)?;
-            validate_layout_node(second, depth + 1, stats)
+            validate_layout_node(first, depth + 1, stats, hc)?;
+            validate_layout_node(second, depth + 1, stats, hc)
         }
     }
 }
@@ -1050,7 +1061,7 @@ mod tests {
             };
         }
 
-        let err = validate_layout_tree(&root).unwrap_err();
+        let err = validate_layout_tree(&root, false).unwrap_err();
         assert!(err.contains("maximum"));
     }
 }

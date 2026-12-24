@@ -249,11 +249,19 @@ pub enum ShellModeConfig {
     NonLogin,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalBackend {
+    #[default]
+    Local,
+    Hc,
+}
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct TerminalConfig {
-    /// Mirror local Herdr App terminals in the default TUI session.
-    pub hc_sync: bool,
+    /// Backend for terminals in the default local session.
+    pub backend: TerminalBackend,
     /// Executable used for new interactive panes. Empty means SHELL, then /bin/sh.
     pub default_shell: String,
     /// Startup mode for new interactive pane shells.
@@ -262,6 +270,13 @@ pub struct TerminalConfig {
     pub new_cwd: NewTerminalCwdConfig,
     /// Render Kitty graphics in compatible outer terminals. Default: true.
     pub kitty_graphics: Option<bool>,
+}
+
+impl TerminalConfig {
+    /// Reports the configured backend independently of the active session.
+    pub fn uses_hc(&self) -> bool {
+        self.backend == TerminalBackend::Hc
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -1392,13 +1407,19 @@ manifest_check = false
     }
 
     #[test]
+    fn terminal_backend_defaults_to_local_and_accepts_only_local_or_hc() {
+        assert!(!Config::default().terminal.uses_hc());
+        for (backend, uses_hc) in [("local", false), ("hc", true)] {
+            let config: Config =
+                toml::from_str(&format!("[terminal]\nbackend = '{backend}'")).unwrap();
+            assert_eq!(config.terminal.uses_hc(), uses_hc);
+        }
+        assert!(toml::from_str::<Config>("[terminal]\nbackend = 'other'").is_err());
+        assert!(toml::from_str::<Config>("[terminal]\nbackend = true").is_err());
+    }
+
+    #[test]
     fn terminal_default_shell_defaults_empty_and_parses() {
-        assert!(!TerminalConfig::default().hc_sync);
-        assert!(
-            toml::from_str::<TerminalConfig>("hc_sync = true")
-                .unwrap()
-                .hc_sync
-        );
         let default_config = Config::default();
         assert!(default_config.terminal.default_shell.is_empty());
         assert_eq!(default_config.terminal.shell_mode, ShellModeConfig::Auto);

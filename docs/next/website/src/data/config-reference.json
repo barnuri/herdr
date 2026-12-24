@@ -413,10 +413,14 @@
       "title": "Terminal",
       "keys": [
         {
-          "key": "terminal.hc_sync",
-          "type": "boolean",
-          "default": "false",
-          "description": "Mirror local Herdr App spaces, tabs and live hc terminals in the default TUI session."
+          "key": "terminal.backend",
+          "type": "enum",
+          "default": "\"local\"",
+          "description": "Use local PTYs or hc terminals in the default local session. The hc backend mirrors Herdr App spaces, tabs and live terminals. Named sessions use local PTYs.",
+          "values": [
+            "local",
+            "hc"
+          ]
         },
         {
           "key": "terminal.default_shell",

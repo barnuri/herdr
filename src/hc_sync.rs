@@ -74,6 +74,14 @@ pub(crate) async fn collect() -> io::Result<Snapshot> {
     snapshot(layout, core, [orch, skill, hidden])
 }
 
+pub(crate) fn app_id(prefix: &str) -> io::Result<String> {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(io::Error::other)?
+        .as_nanos();
+    Ok(format!("{prefix}{nanos:024x}{:08x}", std::process::id()))
+}
+
 pub(crate) fn hc_binary() -> std::ffi::OsString {
     binary("HC_BIN_PATH", "hc")
 }

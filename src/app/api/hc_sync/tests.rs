@@ -40,6 +40,26 @@ fn snapshot() -> Snapshot {
 }
 
 #[tokio::test]
+async fn stale_snapshot_waits_for_desktop_to_adopt_new_shells() {
+    let mut app = app();
+    let snapshot = snapshot();
+    let mut pending = app.apply_hc(&snapshot, &Bindings::new(), spawn, |_| true);
+    for binding in pending.values_mut() {
+        binding.pending_until = Some(now_seconds() + 30);
+    }
+    assert_eq!(
+        app.apply_hc(&Snapshot::default(), &pending, spawn, |_| true),
+        pending
+    );
+    let adopted = app.apply_hc(&snapshot, &pending, spawn, |_| true);
+    assert_eq!(adopted.len(), 2);
+    assert!(adopted.values().all(|b| b.pending_until.is_none()));
+    assert!(app
+        .apply_hc(&Snapshot::default(), &adopted, spawn, |_| true)
+        .is_empty());
+}
+
+#[tokio::test]
 async fn repeated_snapshots_keep_focus_and_local_tabs() {
     let mut app = app();
     let local = app.state.workspaces[0].focused_pane_id();

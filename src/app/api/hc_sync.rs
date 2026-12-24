@@ -22,6 +22,8 @@ const SOURCE: &str = "hc-sync";
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Binding {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_until: Option<u64>,
     space: String,
     tab: String,
     workspace_id: String,
@@ -118,7 +120,86 @@ impl Groups {
     }
 }
 
+fn now_seconds() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
 impl App {
+    pub(crate) fn start_hc_shell(
+        identity: (&str, &str, &str),
+        cwd: &Path,
+        shell: &str,
+    ) -> io::Result<Vec<String>> {
+        use std::process::{Command, Stdio};
+        use std::time::{Duration, Instant};
+        let (workspace_id, tab_id, pane_id) = identity;
+        let mut bindings = read(&path())?;
+        let group = bindings.values().find(|b| b.workspace_id == workspace_id);
+        let space = match group {
+            Some(b) => b.space.clone(),
+            None => crate::hc_sync::app_id("sp")?,
+        };
+        let tab = match bindings
+            .values()
+            .find(|b| b.tab_id == tab_id && b.workspace_id == workspace_id)
+        {
+            Some(b) => b.tab.clone(),
+            None => crate::hc_sync::app_id("tb")?,
+        };
+        let mut child = Command::new(crate::hc_sync::hc_binary())
+            .args(["run", "--bg", "--keep", "--json", "--no-parent", "--cwd"])
+            .arg(cwd)
+            .arg("--label")
+            .arg(format!("herdr.space={space}"))
+            .arg("--label")
+            .arg(format!("herdr.tab={tab}"))
+            .arg("--")
+            .arg(shell)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|err| io::Error::other(format!("Cannot start hc: {err}")))?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while child.try_wait()?.is_none() {
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "hc run timed out"));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let output = child.wait_with_output()?;
+        if !output.status.success() {
+            return Err(io::Error::other(format!(
+                "hc run failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            )));
+        }
+        #[derive(serde::Deserialize)]
+        struct Started {
+            address: String,
+        }
+        let Started { address } = serde_json::from_slice(&output.stdout)?;
+        let argv = attach_command(&address)?;
+        bindings.insert(
+            address,
+            Binding {
+                space,
+                tab,
+                workspace_id: workspace_id.into(),
+                tab_id: tab_id.into(),
+                pane_id: pane_id.into(),
+                pending_until: Some(now_seconds() + 30),
+            },
+        );
+        save(&path(), &bindings)?;
+        Ok(argv)
+    }
+
     /// Returns the core space and tab IDs for a public Herdr pane ID.
     pub(crate) fn synced_group(pane_id: &str) -> Option<(String, String)> {
         let bindings = read(&path())
@@ -241,6 +322,7 @@ impl App {
                         continue;
                     };
                     let binding = Binding {
+                        pending_until: None,
                         space: space.id.clone(),
                         tab: tab.id.clone(),
                         workspace_id: self.public_workspace_id(wi),
@@ -256,6 +338,14 @@ impl App {
         }
         for (address, pane) in owned {
             let binding = &old[&address];
+            // A snapshot can predate the launch or arrive before the desktop adopts the shell.
+            if binding
+                .pending_until
+                .is_some_and(|deadline| deadline > now_seconds())
+            {
+                next.insert(address, binding.clone());
+                continue;
+            }
             let Some((wi, _)) = self.find_pane(pane) else {
                 continue;
             };

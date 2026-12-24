@@ -448,8 +448,11 @@ impl App {
                 24,
                 80,
                 config.advanced.scrollback_limit_bytes,
-                &config.terminal.default_shell,
-                config.terminal.shell_mode,
+                crate::pane::PaneShellConfig::new(
+                    &config.terminal.default_shell,
+                    config.terminal.shell_mode,
+                )
+                .with_hc(config.terminal.uses_hc() && crate::session::active_name().is_none()),
                 config.session.resume_agents_on_restore,
                 event_tx.clone(),
                 render_notify.clone(),
@@ -698,7 +701,7 @@ impl App {
             full_redraw_pending: false,
             overlay_panes: HashMap::new(),
             config_reloaded_from_disk: false,
-            hc_sync_enabled: config.terminal.hc_sync && crate::session::active_name().is_none(),
+            hc_sync_enabled: config.terminal.uses_hc() && crate::session::active_name().is_none(),
             client_shell_keybindings_profile,
             endpoint_commands,
         };
@@ -737,8 +740,11 @@ impl App {
         let (workspaces, terminals, runtimes) = crate::persist::restore_handoff(
             snapshot,
             config.advanced.scrollback_limit_bytes,
-            &config.terminal.default_shell,
-            config.terminal.shell_mode,
+            crate::pane::PaneShellConfig::new(
+                &config.terminal.default_shell,
+                config.terminal.shell_mode,
+            )
+            .with_hc(app.hc_sync_enabled),
             imports,
             app.event_tx.clone(),
             app.render_notify.clone(),
@@ -1023,7 +1029,7 @@ impl App {
         if !invalid_section("terminal") {
             self.state.default_shell = config.terminal.default_shell.clone();
             self.hc_sync_enabled =
-                config.terminal.hc_sync && crate::session::active_name().is_none();
+                config.terminal.uses_hc() && crate::session::active_name().is_none();
             self.state.shell_mode = config.terminal.shell_mode;
             self.state.new_terminal_cwd = config.terminal.new_cwd.clone();
         }

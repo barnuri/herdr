@@ -553,12 +553,27 @@ fn session_delete(args: &[String]) -> std::io::Result<i32> {
     }
 }
 
+fn require_hc_backend(command: &str, config: &crate::config::Config) -> std::io::Result<()> {
+    if target::is_remote() || crate::session::active_name().is_some() {
+        return Err(std::io::Error::other(format!(
+            "{command} requires the default local session"
+        )));
+    }
+    if !config.terminal.uses_hc() {
+        return Err(std::io::Error::other(format!(
+            "{command} requires terminal.backend = \"hc\""
+        )));
+    }
+    Ok(())
+}
+
 fn terminal_attach_hc(args: &[String]) -> std::io::Result<i32> {
     use crate::api::schema::{LayoutApplyParams, LayoutNode, LayoutPane};
     let [target] = args else {
         eprintln!("usage: herdr terminal attach-hc <terminal_id>");
         return Ok(2);
     };
+    require_hc_backend("attach-hc", &crate::config::Config::load().config)?;
     let command = crate::pane::hc::attach_command(target)?;
     send_ok_request(Method::LayoutApply(LayoutApplyParams {
         workspace_id: None,

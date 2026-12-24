@@ -69,8 +69,7 @@ pub fn restore(
     rows: u16,
     cols: u16,
     scrollback_limit_bytes: usize,
-    default_shell: &str,
-    shell_mode: crate::config::ShellModeConfig,
+    shell_config: crate::pane::PaneShellConfig<'_>,
     resume_agents_on_restore: bool,
     events: mpsc::Sender<AppEvent>,
     render_notify: Arc<Notify>,
@@ -83,7 +82,7 @@ pub fn restore(
         rows,
         cols,
         scrollback_limit_bytes,
-        crate::pane::PaneShellConfig::new(default_shell, shell_mode),
+        shell_config,
         resume_agents_on_restore,
         &mut imported_panes,
         events,
@@ -96,8 +95,7 @@ pub fn restore(
 pub fn restore_handoff(
     snapshot: &SessionSnapshot,
     scrollback_limit_bytes: usize,
-    default_shell: &str,
-    shell_mode: crate::config::ShellModeConfig,
+    shell_config: crate::pane::PaneShellConfig<'_>,
     imports: &mut HashMap<u32, crate::handoff_runtime::ImportedHandoffRuntime>,
     events: mpsc::Sender<AppEvent>,
     render_notify: Arc<Notify>,
@@ -109,7 +107,7 @@ pub fn restore_handoff(
         24,
         80,
         scrollback_limit_bytes,
-        crate::pane::PaneShellConfig::new(default_shell, shell_mode),
+        shell_config,
         true,
         imports,
         events,
@@ -440,6 +438,24 @@ fn restore_workspace(
     )
 }
 
+fn restore_hc_command(
+    argv: Option<&[String]>,
+    has_import: bool,
+    uses_hc: bool,
+) -> Result<Option<&[String]>, String> {
+    if has_import {
+        return Ok(None);
+    }
+    let argv = argv.unwrap_or_default();
+    match crate::pane::hc::target(argv) {
+        Ok(Some(_)) if uses_hc => Ok(Some(argv)),
+        Ok(Some(_)) => Err("The local backend cannot reconnect hc terminals.".into()),
+        Ok(None) if uses_hc => Err("The hc backend cannot restore local shells.".into()),
+        Ok(None) => Ok(None),
+        Err(err) => Err(format!("Invalid saved hc terminal: {err}")),
+    }
+}
+
 fn unavailable_restored_terminal(
     pane: Option<&super::snapshot::PaneSnapshot>,
     cwd: PathBuf,
@@ -520,9 +536,19 @@ fn restore_tab(
 
         let cwd = saved_cwd;
         let has_import = old_id.is_some_and(|old_id| imported_panes.contains_key(old_id));
-        let hc_argv = saved_pane
-            .and_then(|pane| pane.launch_argv.as_deref())
-            .filter(|argv| !has_import && matches!(crate::pane::hc::target(argv), Ok(Some(_))));
+        let hc_argv = match restore_hc_command(
+            saved_pane.and_then(|pane| pane.launch_argv.as_deref()),
+            has_import,
+            runtime_context.shell_config.hc,
+        ) {
+            Ok(command) => command,
+            Err(reason) => {
+                let terminal = unavailable_restored_terminal(saved_pane, cwd, reason);
+                panes.insert(*id, PaneState::new(terminal.id.clone()));
+                terminals.push(terminal);
+                continue;
+            }
+        };
         if let Some(argv) = hc_argv {
             let runtime = TerminalRuntime::spawn_argv_command(
                 *id,
@@ -734,7 +760,10 @@ fn restore_tab(
                 let mut terminal = TerminalState::new(terminal_id.clone(), cwd.clone());
                 if was_imported {
                     if let Some(argv) = saved_launch_argv {
-                        terminal = terminal.with_launch_argv(argv).with_respawn_shell_on_exit();
+                        terminal = terminal.with_launch_argv(argv);
+                        if !runtime_context.shell_config.hc {
+                            terminal = terminal.with_respawn_shell_on_exit();
+                        }
                     }
                 }
                 if let Some(label) = saved_label {
@@ -1062,6 +1091,27 @@ fn collect_ids_inner(node: &Node, ids: &mut Vec<PaneId>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restore_preserves_imports_and_rejects_other_backend_commands() {
+        let viewer = crate::pane::hc::attach_command("tty-1").unwrap();
+        let local = [String::from("shell")];
+        assert_eq!(restore_hc_command(None, false, false).unwrap(), None);
+        assert!(restore_hc_command(None, false, true).is_err());
+        assert!(restore_hc_command(Some(&local), false, true).is_err());
+        assert!(restore_hc_command(Some(&viewer), false, false).is_err());
+        assert_eq!(
+            restore_hc_command(Some(&viewer), false, true).unwrap(),
+            Some(viewer.as_slice())
+        );
+        for uses_hc in [true, false] {
+            assert!(restore_hc_command(Some(&viewer[..1]), false, uses_hc).is_err());
+            assert_eq!(
+                restore_hc_command(Some(&local), true, uses_hc).unwrap(),
+                None
+            );
+        }
+    }
 
     fn test_session_path(name: &str) -> String {
         std::env::current_dir()
@@ -1514,12 +1564,14 @@ mod tests {
                 24,
                 80,
                 0,
-                if missing_shell {
-                    "__herdr_missing_restore_shell__"
-                } else {
-                    test_restore_shell()
-                },
-                crate::config::ShellModeConfig::NonLogin,
+                crate::pane::PaneShellConfig::new(
+                    if missing_shell {
+                        "__herdr_missing_restore_shell__"
+                    } else {
+                        test_restore_shell()
+                    },
+                    crate::config::ShellModeConfig::NonLogin,
+                ),
                 false,
                 events,
                 Arc::new(Notify::new()),
@@ -1625,8 +1677,10 @@ mod tests {
             24,
             80,
             0,
-            test_restore_shell(),
-            crate::config::ShellModeConfig::NonLogin,
+            crate::pane::PaneShellConfig::new(
+                test_restore_shell(),
+                crate::config::ShellModeConfig::NonLogin,
+            ),
             false,
             events,
             Arc::new(Notify::new()),
@@ -1720,8 +1774,10 @@ mod tests {
             24,
             80,
             0,
-            test_restore_shell(),
-            crate::config::ShellModeConfig::NonLogin,
+            crate::pane::PaneShellConfig::new(
+                test_restore_shell(),
+                crate::config::ShellModeConfig::NonLogin,
+            ),
             false,
             events,
             Arc::new(Notify::new()),
@@ -1829,8 +1885,10 @@ mod tests {
             24,
             80,
             0,
-            test_restore_shell(),
-            crate::config::ShellModeConfig::NonLogin,
+            crate::pane::PaneShellConfig::new(
+                test_restore_shell(),
+                crate::config::ShellModeConfig::NonLogin,
+            ),
             false,
             events,
             Arc::new(Notify::new()),
@@ -1941,8 +1999,10 @@ mod tests {
             24,
             80,
             0,
-            test_restore_shell(),
-            crate::config::ShellModeConfig::NonLogin,
+            crate::pane::PaneShellConfig::new(
+                test_restore_shell(),
+                crate::config::ShellModeConfig::NonLogin,
+            ),
             true,
             events,
             Arc::new(Notify::new()),
@@ -1969,8 +2029,10 @@ mod tests {
         let (_handoff_workspaces, handoff_terminals, handoff_runtimes) = restore_handoff(
             &snapshot,
             0,
-            test_restore_shell(),
-            crate::config::ShellModeConfig::NonLogin,
+            crate::pane::PaneShellConfig::new(
+                test_restore_shell(),
+                crate::config::ShellModeConfig::NonLogin,
+            ),
             &mut imports,
             mpsc::channel(4).0,
             Arc::new(Notify::new()),
@@ -2003,8 +2065,10 @@ mod tests {
                 24,
                 80,
                 4096,
-                test_restore_shell(),
-                crate::config::ShellModeConfig::NonLogin,
+                crate::pane::PaneShellConfig::new(
+                    test_restore_shell(),
+                    crate::config::ShellModeConfig::NonLogin,
+                ),
                 false,
                 events.clone(),
                 Arc::new(Notify::new()),
@@ -2053,8 +2117,10 @@ mod tests {
             let (_, mut restored_terminals, restored_runtimes) = restore_handoff(
                 &snapshot,
                 4096,
-                test_restore_shell(),
-                crate::config::ShellModeConfig::NonLogin,
+                crate::pane::PaneShellConfig::new(
+                    test_restore_shell(),
+                    crate::config::ShellModeConfig::NonLogin,
+                ),
                 &mut imports,
                 events,
                 Arc::new(Notify::new()),
@@ -2106,8 +2172,10 @@ mod tests {
             5,
             40,
             4096,
-            test_restore_shell(),
-            crate::config::ShellModeConfig::NonLogin,
+            crate::pane::PaneShellConfig::new(
+                test_restore_shell(),
+                crate::config::ShellModeConfig::NonLogin,
+            ),
             false,
             events,
             render_notify,
@@ -2144,8 +2212,10 @@ mod tests {
             5,
             40,
             4096,
-            test_restore_shell(),
-            crate::config::ShellModeConfig::NonLogin,
+            crate::pane::PaneShellConfig::new(
+                test_restore_shell(),
+                crate::config::ShellModeConfig::NonLogin,
+            ),
             false,
             events,
             render_notify,
@@ -2192,8 +2262,10 @@ mod tests {
                 5,
                 80,
                 4096,
-                test_restore_shell(),
-                crate::config::ShellModeConfig::NonLogin,
+                crate::pane::PaneShellConfig::new(
+                    test_restore_shell(),
+                    crate::config::ShellModeConfig::NonLogin,
+                ),
                 false,
                 events,
                 Arc::new(Notify::new()),

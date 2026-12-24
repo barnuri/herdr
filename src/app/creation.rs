@@ -137,7 +137,8 @@ impl App {
             self.state.pane_scrollback_limit_bytes,
             self.state.host_terminal_theme,
             self.pane_host_terminal_appearance(),
-            crate::pane::PaneShellConfig::new(&self.state.default_shell, self.state.shell_mode),
+            crate::pane::PaneShellConfig::new(&self.state.default_shell, self.state.shell_mode)
+                .with_hc(self.hc_sync_enabled),
             self.event_tx.clone(),
             self.render_notify.clone(),
             self.render_dirty.clone(),

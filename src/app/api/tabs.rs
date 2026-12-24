@@ -87,7 +87,8 @@ impl App {
                     scrollback_limit_bytes,
                     host_terminal_theme,
                     host_terminal_appearance,
-                    crate::pane::PaneShellConfig::new(&default_shell, self.state.shell_mode),
+                    crate::pane::PaneShellConfig::new(&default_shell, self.state.shell_mode)
+                        .with_hc(self.hc_sync_enabled),
                     extra_env,
                 )
             });

@@ -368,7 +368,19 @@ A successful start returns only after the expected agent owns the same terminal 
 
 Use `pane send-text`, `pane send-keys`, `pane run`, and `terminal attach` for ordinary terminals, servers, tests, shells, or low-level terminal control. Use `pane run` when you want to submit a command with Enter.
 
-## Open an existing hc terminal (experimental)
+## Use the hc terminal backend (experimental)
+
+Herdr uses local PTYs by default. To use hc for new terminals and mirror
+Herdr App spaces, tabs, and live terminals, set this in your config:
+
+```toml
+[terminal]
+backend = "hc"
+```
+
+The server needs `hc` and `herdr-app` on PATH. Stop any external mirroring
+plugin first. Both `attach-hc` and `new-hc` require the hc backend and the
+default local session. They reject named sessions and remote targets.
 
 `herdr terminal attach-hc t7` opens a tab in the active workspace. Use a local
 terminal ID or name from `hc ls`. The Herdr server runs `hc connect` from its
@@ -376,17 +388,14 @@ PATH and uses its hc session. Both clients can type into the same program.
 Closing the tab disconnects the viewer without stopping the program.
 
 The command requests a tab. If hc rejects the attachment, the tab closes and
-the server logs the error. Ordinary tabs still use local PTYs.
+the server logs the error.
 
-Set `hc_sync = true` under `[terminal]` to mirror local Herdr App spaces,
-tabs, and live terminals in the default session. The server needs `hc` and
-`herdr-app` on PATH. Stop any external mirroring plugin first. Closing a
-mirrored pane detaches the viewer. It reappears while the app still lists it.
+Closing a mirrored pane detaches the viewer. It reappears while the app still lists it.
 The desktop app controls grouping and names. Focus and zoom stay local.
 
 `herdr terminal new-hc` starts a kept shell in a new app tab in the current
 synced space, or a new space if the current pane is local. The server picks
-it up on the next sync. Ordinary new tabs still open local shells.
+it up on the next sync.
 
 ## Direct terminal attach
 

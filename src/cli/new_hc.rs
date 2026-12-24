@@ -1,25 +1,14 @@
 use crate::api::schema::{Method, PaneCurrentParams, Request};
+use crate::hc_sync::app_id;
 use std::{io, process::Command};
-
-fn app_id(prefix: &str) -> io::Result<String> {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(io::Error::other)?
-        .as_nanos();
-    Ok(format!("{prefix}{nanos:024x}{:08x}", std::process::id()))
-}
 
 pub(super) fn run(args: &[String]) -> io::Result<i32> {
     if !args.is_empty() {
         eprintln!("usage: herdr terminal new-hc");
         return Ok(2);
     }
-    let config = crate::config::Config::load().config.terminal;
-    if !config.hc_sync || crate::session::active_name().is_some() || super::target::is_remote() {
-        return Err(io::Error::other(
-            "new-hc requires terminal.hc_sync in the default local session",
-        ));
-    }
+    let config = crate::config::Config::load().config;
+    super::require_hc_backend("new-hc", &config)?;
     let caller_pane_id = std::env::var("HERDR_ACTIVE_PANE_ID")
         .ok()
         .or_else(super::target::caller_pane_id);
@@ -51,7 +40,7 @@ pub(super) fn run(args: &[String]) -> io::Result<i32> {
     }
     let status = command
         .arg("--")
-        .arg(crate::pane::pane_shell(&config.default_shell))
+        .arg(crate::pane::pane_shell(&config.terminal.default_shell))
         .status()?;
     Ok(status.code().unwrap_or(1))
 }
