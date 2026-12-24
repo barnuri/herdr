@@ -427,6 +427,7 @@ fn run_terminal_command(args: &[String]) -> std::io::Result<i32> {
 
     match subcommand {
         "attach" => terminal_attach(&args[1..]),
+        "attach-hc" => terminal_attach_hc(&args[1..]),
         "session" => terminal_session(&args[1..]),
         "title" => terminal_title(&args[1..]),
         "help" | "--help" | "-h" => {
@@ -548,6 +549,27 @@ fn session_delete(args: &[String]) -> std::io::Result<i32> {
             Ok(1)
         }
     }
+}
+
+fn terminal_attach_hc(args: &[String]) -> std::io::Result<i32> {
+    use crate::api::schema::{LayoutApplyParams, LayoutNode, LayoutPane};
+    let [target] = args else {
+        eprintln!("usage: herdr terminal attach-hc <terminal_id>");
+        return Ok(2);
+    };
+    let command = crate::pane::hc::attach_command(target)?;
+    send_ok_request(Method::LayoutApply(LayoutApplyParams {
+        workspace_id: None,
+        tab_id: None,
+        tab_label: Some(format!("hc: {target}")),
+        focus: true,
+        root: LayoutNode::Pane {
+            pane: LayoutPane {
+                command: Some(command),
+                ..Default::default()
+            },
+        },
+    }))
 }
 
 fn terminal_attach(args: &[String]) -> std::io::Result<i32> {
@@ -985,6 +1007,7 @@ fn print_config_help() {
 fn print_terminal_help() {
     eprintln!("herdr terminal commands:");
     eprintln!("  herdr terminal attach <terminal_id> [--takeover]");
+    eprintln!("  herdr terminal attach-hc <terminal_id>");
     eprintln!("  herdr terminal session control <target> [--takeover] [--cols N] [--rows N]");
     eprintln!("  herdr terminal session observe <target> [--cols N] [--rows N]");
     eprintln!("  herdr terminal title set <title>");

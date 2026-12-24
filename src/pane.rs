@@ -27,6 +27,7 @@ use crate::render_signal::RenderSignal;
 mod agent_detection;
 mod background_agent;
 mod cursor;
+pub(crate) mod hc;
 mod input;
 mod kitty_keyboard;
 mod osc;
@@ -1580,7 +1581,21 @@ pub struct PaneRuntime {
     detect_handle: Option<tokio::task::AbortHandle>,
 }
 
+enum PaneLaunch {
+    Local(CommandBuilder),
+    Hc(String),
+}
+
+enum PaneBackend {
+    #[cfg(unix)]
+    Local(std::os::fd::OwnedFd),
+    #[cfg(windows)]
+    Local(Box<dyn portable_pty::MasterPty + Send>),
+    Hc(hc::Connection),
+}
+
 enum PaneRuntimeIo {
+    Hc(hc::Attachment),
     Actor(PtyIoActorHandle),
     #[cfg(test)]
     TestChannel {
@@ -1593,6 +1608,7 @@ impl PaneRuntimeIo {
     fn shutdown(&self) {
         match self {
             PaneRuntimeIo::Actor(actor) => actor.shutdown(),
+            Self::Hc(hc) => hc.detach(),
             #[cfg(test)]
             PaneRuntimeIo::TestChannel { .. } => {}
         }
@@ -1602,6 +1618,7 @@ impl PaneRuntimeIo {
     fn duplicate_handoff_fd(&self) -> std::io::Result<std::os::fd::RawFd> {
         match self {
             PaneRuntimeIo::Actor(actor) => actor.duplicate_for_handoff(),
+            Self::Hc(_) => Err(hc::no_handoff()),
             #[cfg(test)]
             PaneRuntimeIo::TestChannel { .. } => {
                 Err(std::io::Error::other("test runtime has no PTY master fd"))
@@ -1613,6 +1630,7 @@ impl PaneRuntimeIo {
     fn foreground_process_group_id(&self) -> Option<u32> {
         match self {
             PaneRuntimeIo::Actor(actor) => actor.foreground_process_group_id(),
+            Self::Hc(_) => None,
             #[cfg(test)]
             PaneRuntimeIo::TestChannel { .. } => None,
         }
@@ -1622,6 +1640,7 @@ impl PaneRuntimeIo {
     fn begin_handoff(&self, timeout: std::time::Duration) -> std::io::Result<()> {
         match self {
             PaneRuntimeIo::Actor(actor) => actor.begin_handoff(timeout),
+            Self::Hc(_) => Err(hc::no_handoff()),
             #[cfg(test)]
             PaneRuntimeIo::TestChannel { .. } => Ok(()),
         }
@@ -1630,6 +1649,8 @@ impl PaneRuntimeIo {
     #[cfg(unix)]
     fn set_handoff_paused(&self, paused: bool) -> std::io::Result<()> {
         match self {
+            Self::Hc(_) if paused => Err(hc::no_handoff()),
+            Self::Hc(_) => Ok(()),
             PaneRuntimeIo::Actor(actor) => {
                 if paused {
                     actor.begin_handoff(std::time::Duration::from_secs(1))
@@ -1646,6 +1667,7 @@ impl PaneRuntimeIo {
     fn release_after_commit(&self) -> std::io::Result<()> {
         match self {
             PaneRuntimeIo::Actor(actor) => actor.release_after_commit(),
+            Self::Hc(_) => Err(hc::no_handoff()),
             #[cfg(test)]
             PaneRuntimeIo::TestChannel { .. } => Ok(()),
         }
@@ -1660,6 +1682,7 @@ impl PaneRuntimeIo {
         terminal_responses: Vec<Bytes>,
     ) {
         match self {
+            Self::Hc(hc) => hc.resize(rows, cols, terminal_responses),
             PaneRuntimeIo::Actor(actor) => {
                 actor.resize(
                     rows,
@@ -1688,6 +1711,7 @@ impl PaneRuntimeIo {
             PaneRuntimeIo::Actor(actor) => {
                 actor.nudge_child_redraw_after_handoff(rows, cols, cell_width_px, cell_height_px);
             }
+            Self::Hc(_) => {}
             #[cfg(test)]
             PaneRuntimeIo::TestChannel { .. } => {}
         }
@@ -1696,6 +1720,7 @@ impl PaneRuntimeIo {
     fn try_send_bytes(&self, bytes: Bytes) -> Result<(), mpsc::error::TrySendError<Bytes>> {
         match self {
             PaneRuntimeIo::Actor(actor) => actor.try_write_user_input(bytes),
+            Self::Hc(hc) => hc.input(bytes),
             #[cfg(test)]
             PaneRuntimeIo::TestChannel { sender, .. } => sender.try_send(bytes),
         }
@@ -1704,6 +1729,7 @@ impl PaneRuntimeIo {
     fn write_terminal_response(&self, response: impl FnOnce() -> Option<Bytes>) {
         match self {
             PaneRuntimeIo::Actor(actor) => actor.write_terminal_response(response),
+            Self::Hc(hc) => hc.respond(response),
             #[cfg(test)]
             PaneRuntimeIo::TestChannel { sender, .. } => {
                 if let Some(bytes) = response() {
@@ -1721,6 +1747,7 @@ impl PaneRuntimeIo {
         deadline: Option<std::time::Instant>,
     ) -> std::io::Result<std::sync::mpsc::Receiver<std::io::Result<()>>> {
         match self {
+            Self::Hc(hc) => hc.submit(text, enter, delay, deadline),
             PaneRuntimeIo::Actor(actor) => {
                 #[cfg(windows)]
                 return actor.queue_user_input_submission(text, enter, delay, deadline);
@@ -2467,7 +2494,7 @@ impl PaneRuntime {
             events,
             render_notify,
             render_dirty,
-            cmd,
+            PaneLaunch::Local(cmd),
             "failed to spawn shell",
             SpawnInitialState {
                 detected_agent: None,
@@ -2509,7 +2536,7 @@ impl PaneRuntime {
             events,
             render_notify,
             render_dirty,
-            cmd,
+            PaneLaunch::Local(cmd),
             "failed to spawn command pane",
             SpawnInitialState::default(),
             agent_detection,
@@ -2539,13 +2566,18 @@ impl PaneRuntime {
                 "argv must not be empty",
             ));
         };
-        let mut cmd = CommandBuilder::new(program);
-        for arg in args {
-            cmd.arg(arg);
-        }
-        cmd.cwd(crate::platform::normalize_cwd_for_launch(&cwd));
-        apply_pane_terminal_env(&mut cmd);
-        apply_pane_launch_env(&mut cmd, launch_env);
+        let launch = if let Some(target) = hc::target(argv)? {
+            PaneLaunch::Hc(target.to_owned())
+        } else {
+            let mut cmd = CommandBuilder::new(program);
+            for arg in args {
+                cmd.arg(arg);
+            }
+            cmd.cwd(crate::platform::normalize_cwd_for_launch(&cwd));
+            apply_pane_terminal_env(&mut cmd);
+            apply_pane_launch_env(&mut cmd, launch_env);
+            PaneLaunch::Local(cmd)
+        };
         Self::spawn_command_builder(
             pane_id,
             rows,
@@ -2556,7 +2588,7 @@ impl PaneRuntime {
             events,
             render_notify,
             render_dirty,
-            cmd,
+            launch,
             "failed to spawn argv command pane",
             SpawnInitialState::default(),
             agent_detection,
@@ -2766,7 +2798,7 @@ impl PaneRuntime {
         events: mpsc::Sender<AppEvent>,
         render_notify: Arc<Notify>,
         render_dirty: Arc<RenderSignal>,
-        cmd: CommandBuilder,
+        launch: PaneLaunch,
         spawn_error_message: &'static str,
         initial_state: SpawnInitialState<'_>,
         agent_detection: AgentDetection,
@@ -2795,8 +2827,10 @@ impl PaneRuntime {
         let kitty_keyboard_flags = Arc::new(AtomicU16::new(0));
         let content_write_lock = Arc::new(Mutex::new(()));
 
-        let spawned = crate::pty::backend::spawn_with_portable_pty(rows, cols, cmd)
-            .inspect_err(|err| error!(pane = pane_id.raw(), err = %err, "{spawn_error_message}"))?;
+        let agent_detection = match launch {
+            PaneLaunch::Local(_) => agent_detection,
+            PaneLaunch::Hc(_) => AgentDetection::Disabled,
+        };
 
         // --- Child watcher task ---
         let child_pid = Arc::new(AtomicU32::new(0));
@@ -2806,41 +2840,54 @@ impl PaneRuntime {
         let detection_content_seq = Arc::new(AtomicU64::new(0));
         let detection_authority = Arc::new(AtomicU8::new(DetectionAuthority::Process as u8));
         let self_reported_agent_active = Arc::new(AtomicBool::new(false));
-        {
-            let child_pid = child_pid.clone();
-            let child_wait_completed = child_wait_completed.clone();
-            let events = events.clone();
-            let child = spawned.child;
-            if let Some(pid) = child.process_id() {
-                child_pid.store(pid, Ordering::Release);
-                crate::logging::pane_spawned(pane_id.raw(), pid);
-            }
-            tokio::spawn(async move {
-                let exit_reason = match crate::pty::backend::wait_for_child(child).await {
-                    Ok(status) => {
-                        let exit_reason = crate::platform::classify_child_exit(&status);
-                        let status_text = format!("{status:?}");
-                        crate::logging::pane_exited(pane_id.raw(), &status_text);
-                        exit_reason
-                    }
-                    Err(e) => {
-                        crate::logging::pane_exit_failed(pane_id.raw(), &e.to_string());
-                        crate::platform::ChildExitReason::WaitFailed
-                    }
-                };
-                child_wait_completed.store(true, Ordering::Release);
-                if let Err(e) = events
-                    .send(AppEvent::PaneDied {
-                        pane_id,
-                        exit_reason,
-                    })
-                    .await
-                {
-                    error!(pane = pane_id.raw(), err = %e, "failed to send PaneDied event");
+        let backend = match launch {
+            PaneLaunch::Hc(target) => PaneBackend::Hc(hc::Connection::connect(target, rows, cols)?),
+            PaneLaunch::Local(cmd) => {
+                let spawned = crate::pty::backend::spawn_with_portable_pty(rows, cols, cmd)
+                    .inspect_err(
+                        |err| error!(pane = pane_id.raw(), err = %err, "{spawn_error_message}"),
+                    )?;
+                let child_pid = child_pid.clone();
+                let child_wait_completed = child_wait_completed.clone();
+                let events = events.clone();
+                let child = spawned.child;
+                if let Some(pid) = child.process_id() {
+                    child_pid.store(pid, Ordering::Release);
+                    crate::logging::pane_spawned(pane_id.raw(), pid);
                 }
-            });
-        }
+                tokio::spawn(async move {
+                    let exit_reason = match crate::pty::backend::wait_for_child(child).await {
+                        Ok(status) => {
+                            let exit_reason = crate::platform::classify_child_exit(&status);
+                            let status_text = format!("{status:?}");
+                            crate::logging::pane_exited(pane_id.raw(), &status_text);
+                            exit_reason
+                        }
+                        Err(e) => {
+                            crate::logging::pane_exit_failed(pane_id.raw(), &e.to_string());
+                            crate::platform::ChildExitReason::WaitFailed
+                        }
+                    };
+                    child_wait_completed.store(true, Ordering::Release);
+                    if let Err(e) = events
+                        .send(AppEvent::PaneDied {
+                            pane_id,
+                            exit_reason,
+                        })
+                        .await
+                    {
+                        error!(pane = pane_id.raw(), err = %e, "failed to send PaneDied event");
+                    }
+                });
+                #[cfg(unix)]
+                let master = spawned.master_fd;
+                #[cfg(windows)]
+                let master = spawned.master;
+                PaneBackend::Local(master)
+            }
+        };
 
+        let exit_events = events.clone();
         let io = {
             let terminal = terminal.clone();
             let response_writer = response_tx.clone();
@@ -2903,16 +2950,23 @@ impl PaneRuntime {
                     terminal_responses: result.terminal_responses,
                 }
             });
-            PaneRuntimeIo::Actor(PtyIoActor::spawn(PtyIoActorConfig {
-                pane_id: pane_id.raw(),
-                #[cfg(unix)]
-                master_fd: spawned.master_fd,
-                #[cfg(windows)]
-                master: spawned.master,
-                initially_quiesced: false,
-                on_read,
-                on_reader_exit: None,
-            })?)
+            match backend {
+                PaneBackend::Local(master) => {
+                    PaneRuntimeIo::Actor(PtyIoActor::spawn(PtyIoActorConfig {
+                        pane_id: pane_id.raw(),
+                        #[cfg(unix)]
+                        master_fd: master,
+                        #[cfg(windows)]
+                        master,
+                        initially_quiesced: false,
+                        on_read,
+                        on_reader_exit: None,
+                    })?)
+                }
+                PaneBackend::Hc(connection) => {
+                    PaneRuntimeIo::Hc(connection.start(pane_id, on_read, exit_events))
+                }
+            }
         };
 
         // --- Detection task ---
@@ -3770,6 +3824,7 @@ impl PaneRuntime {
     /// Preflight a complete API command without changing input queue semantics.
     pub(crate) fn validate_input_submission(&self, bytes: &[u8]) -> std::io::Result<()> {
         match &self.io {
+            PaneRuntimeIo::Hc(_) => Ok(()),
             #[cfg(unix)]
             PaneRuntimeIo::Actor(actor) => actor.validate_input_submission(bytes),
             #[cfg(windows)]

@@ -368,6 +368,17 @@ A successful start returns only after the expected agent owns the same terminal 
 
 Use `pane send-text`, `pane send-keys`, `pane run`, and `terminal attach` for ordinary terminals, servers, tests, shells, or low-level terminal control. Use `pane run` when you want to submit a command with Enter.
 
+## Open an existing hc terminal (experimental)
+
+`herdr terminal attach-hc t7` opens a tab in the active workspace. Use a local
+terminal ID or name from `hc ls`. The Herdr server runs `hc connect` from its
+PATH and uses its hc session. Both clients can type into the same program.
+Closing the tab disconnects the viewer without stopping the program.
+
+The command requests a tab. If hc rejects the attachment, the tab closes and
+the server logs the error. Detach these tabs before live handoff. Ordinary
+tabs still use local PTYs. This does not synchronize layouts or agent status.
+
 ## Direct terminal attach
 
 ```bash

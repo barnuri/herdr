@@ -224,6 +224,11 @@ fn terminal_command() -> Command {
     Command::new("terminal")
         .about("Attach to or observe raw terminal streams")
         .subcommand(
+            Command::new("attach-hc")
+                .about("Open an existing hc terminal in a new tab. Closing the tab detaches.")
+                .arg(required("terminal_id", "TERMINAL_ID")),
+        )
+        .subcommand(
             Command::new("attach")
                 .about("Attach directly to a terminal stream")
                 .arg(required("terminal_id", "TERMINAL_ID"))
