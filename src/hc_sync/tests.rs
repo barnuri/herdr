@@ -92,3 +92,28 @@ async fn unavailable_binary_fails_collection() {
         .unwrap();
     assert_eq!(error.kind(), io::ErrorKind::NotFound);
 }
+
+#[test]
+fn groups_unplaced_live_terminals_by_folder() {
+    let layout = serde_json::from_value(json!({"spaces":[
+        {"id":"sp-1","name":"repo","tabs":[{"id":"tb_a","name":"a","terminals":[{"terminal":"t1"}]}]}
+    ]}))
+    .unwrap();
+    let core = serde_json::from_value(json!({"terminals":[
+        {"address":"t1","state":"live","cwd":"/x/repo"},
+        {"address":"t2","state":"live","agent":"opencode","status":"idle","cwd":"/x/keystone"},
+        {"address":"t3","state":"live","agent":"zsh","cwd":"/x/keystone"},
+        {"address":"t4","state":"live","cwd":"/x/orch"},
+        {"address":"t5","state":"finished","cwd":"/x/keystone"}
+    ]}))
+    .unwrap();
+    let result = snapshot(layout, core, [inventory(&["t4"]), inventory(&[]), inventory(&[])]).unwrap();
+    assert_eq!(result.spaces.len(), 2);
+    let space = &result.spaces[1];
+    assert_eq!(space.id, "hc-_x_keystone");
+    assert_eq!(space.name, "keystone");
+    let addresses: Vec<_> = space.tabs.iter().map(|t| t.terminals[0].address.as_str()).collect();
+    assert_eq!(addresses, ["t2", "t3"]);
+    assert_eq!(space.tabs[0].terminals[0].agent.as_deref(), Some("opencode"));
+    assert!(space.tabs[1].terminals[0].agent.is_none());
+}

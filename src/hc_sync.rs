@@ -2,6 +2,7 @@ use serde::{de::DeserializeOwned, Deserialize};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::io;
+use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::process::Command;
@@ -57,6 +58,8 @@ struct CoreTerminal {
     state: String,
     agent: Option<String>,
     status: Option<String>,
+    #[serde(default)]
+    cwd: Option<String>,
 }
 
 /// Read the app layout and the local core's live and hidden terminal lists.
@@ -147,12 +150,58 @@ fn snapshot(layout: Layout, core: Inventory, hidden: [Inventory; 3]) -> io::Resu
             check_id(&tab.id, &mut tab_ids)?;
             filter_tab(tab, &live)?;
         }
+        for tab in &space.tabs {
+            for terminal in &tab.terminals {
+                live.remove(terminal.address.as_str());
+            }
+        }
         space.tabs.retain(|tab| !tab.terminals.is_empty());
         if !space.tabs.is_empty() {
             spaces.push(space);
         }
     }
+    spaces.extend(unplaced(&core, &live));
     Ok(Snapshot { spaces })
+}
+
+/// Live local terminals that no app tab holds, one space per folder and one tab per terminal.
+fn unplaced(core: &Inventory, live: &HashMap<&str, &CoreTerminal>) -> Vec<Space> {
+    let mut spaces: Vec<Space> = Vec::new();
+    for terminal in core.terminals.iter().filter(|t| live.contains_key(t.address.as_str())) {
+        let cwd = terminal.cwd.as_deref().unwrap_or_default();
+        let id = synthetic_id("hc-", cwd);
+        let index = match spaces.iter().position(|s| s.id == id) {
+            Some(index) => index,
+            None => {
+                let name = Path::new(cwd)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or_else(|| "hc".into());
+                spaces.push(Space { id, name, tabs: Vec::new() });
+                spaces.len() - 1
+            }
+        };
+        spaces[index].tabs.push(Tab {
+            id: format!("hc-{}", terminal.address),
+            name: terminal.agent.clone().unwrap_or_default(),
+            terminals: vec![Terminal {
+                address: terminal.address.clone(),
+                agent: terminal.agent.clone().filter(|_| terminal.status.is_some()),
+                status: terminal.status.clone(),
+            }],
+        });
+    }
+    spaces
+}
+
+fn synthetic_id(prefix: &str, value: &str) -> String {
+    let mut id: String = prefix.into();
+    id.extend(value.chars().map(|c| {
+        if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }
+    }));
+    id.truncate(128);
+    id
 }
 
 fn filter_tab(tab: &mut Tab, live: &HashMap<&str, &CoreTerminal>) -> io::Result<()> {
